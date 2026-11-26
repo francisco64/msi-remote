@@ -62,10 +62,25 @@ mark_route_failed() {
     log_event "ROUTE_COOLDOWN route=$route seconds=300"
   fi
 }
+lan_candidates() {
+  local host
+  for host in "${MSI_LAN_HOSTS[@]}"; do
+    if [[ "$host" == *.local || "$host" == *.local. ]]; then
+      # Resolve again on every reconnect so the cooldown follows the address,
+      # and a new DHCP lease can be tried immediately.
+      /usr/bin/perl -e 'alarm 2; exec @ARGV' /usr/bin/dscacheutil -q host -a name "$host" 2>/dev/null |
+        /usr/bin/awk '/^ip_address: / && !seen[$2]++ {print $2}'
+    else
+      print -r -- "$host"
+    fi
+  done
+}
 choose_route() {
   ssh_options=()
   route=private
-  for lan_host in "${MSI_LAN_HOSTS[@]}"; do
+  local lan_host
+  while IFS= read -r lan_host; do
+    [[ -n "$lan_host" ]] || continue
     local failed_at=0
     [[ ! -f "$route_cache/$lan_host" ]] || failed_at=$(cat "$route_cache/$lan_host")
     if [[ "$failed_at" == <-> ]] && (( $(date +%s) - failed_at < 300 )); then continue; fi
@@ -74,7 +89,7 @@ choose_route() {
       route="lan:$lan_host"
       break
     fi
-  done
+  done < <(lan_candidates)
 }
 choose_route
 log_event "ROUTE_SELECTED route=$route"

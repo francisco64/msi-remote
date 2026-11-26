@@ -3,6 +3,6 @@
 MSI_RDP_USER=''
 # Enter the actual server certificate's 64-digit SHA-256 fingerprint, without colons.
 MSI_RDP_FINGERPRINT=''
-# Optional LAN names or addresses, in order. A .local name follows DHCP changes.
-# If none responds, the launcher uses the existing codex-msi SSH alias.
-MSI_LAN_HOSTS=()
+# Replace this with the Ubuntu computer's local hostname. The launcher resolves
+# it on each connection and reconnect, then falls back to the codex-msi alias.
+MSI_LAN_HOSTS=(your-ubuntu-host.local)
