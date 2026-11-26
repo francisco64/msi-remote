@@ -33,7 +33,7 @@ Set `MSI_SIGN_IDENTITY` if you have an appropriate signing identity. Double-clic
 
 On each machine, create `~/.config/msi-remote/mouse-address` with the same Bluetooth hardware address on one line. The Mac requires [blueutil](https://github.com/toy/blueutil). Ubuntu requires BlueZ and an interactive desktop session for notifications.
 
-On the Mac, set up a second SSH alias named `msi-mouse` for the Ubuntu account with access to its Bluetooth session. Open the nested `Contents/Helpers/Magic Mouse Handoff.app` or add it as a login item. macOS may prompt for Bluetooth access. On Ubuntu, place `request-ubuntu` and `ubuntu-mouse` together in `~/.local/share/magic-mouse-handoff/`, make them executable, and bind your Ubuntu shortcut to `request-ubuntu`. Test the handoff in both directions.
+On the Mac, set up a second SSH alias named `msi-mouse` for the Ubuntu account with access to its Bluetooth session. Open the nested `Contents/Helpers/Magic Mouse Handoff.app` or add it as a login item. The first handoff may ask for Bluetooth access under the MSI Remote name. On Ubuntu, place `request-ubuntu` and `ubuntu-mouse` together in `~/.local/share/magic-mouse-handoff/`, make them executable, and bind your Ubuntu shortcut to `request-ubuntu`. Test the handoff in both directions.
 
 ## Macify integration
 

@@ -1,9 +1,41 @@
 import AppKit
 import Carbon
+import CoreBluetooth
 
 let script = Bundle.main.resourceURL!.appendingPathComponent("run-handoff")
 let worker = DispatchQueue(label: "mouse.handoff")
 var busy = false
+
+final class BluetoothPermission: NSObject, CBCentralManagerDelegate {
+    private var manager: CBCentralManager?
+    private var completion: ((Bool) -> Void)?
+
+    func request(_ completion: @escaping (Bool) -> Void) {
+        if CBManager.authorization == .notDetermined {
+            self.completion = completion
+            manager = CBCentralManager(delegate: self, queue: nil)
+        } else {
+            completion(CBManager.authorization == .allowedAlways)
+        }
+    }
+
+    func centralManagerDidUpdateState(_ central: CBCentralManager) {
+        guard CBManager.authorization != .notDetermined, let completion else { return }
+        self.completion = nil
+        manager = nil
+        completion(CBManager.authorization == .allowedAlways)
+    }
+}
+
+let bluetooth = BluetoothPermission()
+
+func showAlert(_ message: String, _ instructions: String) {
+    let alert = NSAlert()
+    alert.messageText = message
+    alert.informativeText = instructions
+    NSApp.activate(ignoringOtherApps: true)
+    alert.runModal()
+}
 
 func run(_ action: String) -> Bool {
     let task = Process()
@@ -22,16 +54,21 @@ func run(_ action: String) -> Bool {
 func take(_ destination: String) {
     guard !busy else { return }
     busy = true
-    worker.async {
-        let ok = run(destination)
-        DispatchQueue.main.async {
+    bluetooth.request { allowed in
+        guard allowed else {
             busy = false
-            if !ok && destination == "mac" {
-                let alert = NSAlert()
-                alert.messageText = "Magic Mouse did not connect"
-                alert.informativeText = "Turn the mouse off and on, then press Control–Option–Shift–M again."
-                NSApp.activate(ignoringOtherApps: true)
-                alert.runModal()
+            showAlert("Bluetooth access is required",
+                      "Allow Magic Mouse Handoff in System Settings → Privacy & Security → Bluetooth, then try again.")
+            return
+        }
+        worker.async {
+            let ok = run(destination)
+            DispatchQueue.main.async {
+                busy = false
+                if !ok && destination == "mac" {
+                    showAlert("Magic Mouse did not connect",
+                              "Turn the mouse off and on, then press Control–Option–Shift–M again.")
+                }
             }
         }
     }

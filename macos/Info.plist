@@ -18,6 +18,8 @@
 	<string>1.0</string>
 	<key>NSHighResolutionCapable</key>
 	<true/>
+	<key>NSBluetoothAlwaysUsageDescription</key>
+	<string>Hand off the Magic Mouse between this Mac and the MSI laptop.</string>
 	<key>NSMicrophoneUsageDescription</key>
 	<string>Send your Mac microphone audio to the MSI laptop during your remote desktop session.</string>
 </dict>
