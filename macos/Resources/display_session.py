@@ -17,6 +17,15 @@ bus=Gio.bus_get_sync(Gio.BusType.SESSION,None)
 dest='org.gnome.Mutter.DisplayConfig';path='/org/gnome/Mutter/DisplayConfig'
 def current():
  return bus.call_sync(dest,path,dest,'GetCurrentState',None,None,Gio.DBusCallFlags.NONE,-1,None).unpack()
+def physical_connectors_for_restore():
+ deadline=time.monotonic()+5
+ while True:
+  monitors=current()[1]
+  if not any(m[0][1]=='MetaVendor' for m in monitors):
+   return {m[0][0] for m in monitors}
+  if time.monotonic()>=deadline:
+   raise RuntimeError('Remote display is still detaching; kept the saved physical layout for retry')
+  time.sleep(.25)
 def apply(configs):
  primary=next((i for i,c in enumerate(configs) if c[4]),0)
  configs=[(*c[:4],i==primary,c[5]) for i,c in enumerate(configs)]
@@ -28,7 +37,7 @@ if mode=='prepare':
  stale=sorted((p for p in statefile.parent.glob('msi-desktop.*.json') if p!=statefile),key=lambda p:p.stat().st_mtime)
  if stale:
   old=json.loads(stale[-1].read_text())
-  connected={m[0][0] for m in current()[1]}
+  connected=physical_connectors_for_restore()
   recovery=[c for c in old['monitors'] if all(m[0] in connected for m in c[5])]
   assert recovery,'Saved physical displays are unavailable; keep recovery state for retry'
   for previous in stale:
@@ -113,12 +122,11 @@ elif mode=='restore':
  if status_path.exists():status_path.unlink()
  if statefile.exists():
   saved=json.loads(statefile.read_text())
-  try:connected={m[0][0] for m in current()[1]}
-  except GLib.Error:connected=set()
+  connected=physical_connectors_for_restore()
   configs=[c for c in saved['monitors'] if all(m[0] in connected for m in c[5])]
-  if configs:
-   if not any(c[4] for c in configs):configs[0][4]=True
-   apply(configs)
+  if not configs:raise RuntimeError('Saved physical displays are unavailable; kept the layout for retry')
+  if not any(c[4] for c in configs):configs[0][4]=True
+  apply(configs)
   if saved['wallpaper_enabled']:
    settings=Gio.Settings.new('org.gnome.shell')
    enabled=settings.get_strv('enabled-extensions')
