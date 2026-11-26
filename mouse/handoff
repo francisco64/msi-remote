@@ -1,6 +1,7 @@
 #!/bin/bash
 set -euo pipefail
 dir="$(cd "$(dirname "$0")" && pwd)"
+export MSI_BLUEUTIL="${MSI_BLUEUTIL:-/opt/homebrew/bin/blueutil}"
 
 msi() {
     /usr/bin/ssh -o BatchMode=yes msi-mouse 'bash -s -- '"$1" < "$dir/ubuntu-mouse"
@@ -8,7 +9,8 @@ msi() {
 
 case "${1:-}" in
     mac)
-        [[ "$("$dir/blueutil" --power)" == 1 ]] ||
+        [[ -x "$MSI_BLUEUTIL" ]] || { echo 'Install blueutil or set MSI_BLUEUTIL.' >&2; exit 69; }
+        [[ "$("$MSI_BLUEUTIL" --power)" == 1 ]] ||
             { echo 'Turn on Bluetooth on the Mac first.' >&2; exit 1; }
         msi release
         "$dir/mac-mouse" take
