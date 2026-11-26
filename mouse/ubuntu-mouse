@@ -1,0 +1,119 @@
+#!/bin/bash
+set -eu
+
+mouse_file="$HOME/.config/msi-remote/mouse-address"
+IFS= read -r mouse < "$mouse_file"
+if [[ ! "$mouse" =~ ^([[:xdigit:]]{2}:){5}[[:xdigit:]]{2}$ ]]; then
+    echo "Set a Bluetooth device address in $mouse_file." >&2
+    exit 64
+fi
+adapter="${MSI_BLUETOOTH_ADAPTER:-hci0}"
+address=$(printf '%s' "$mouse" | tr '[:lower:]:' '[:upper:]_')
+device="/org/bluez/$adapter/dev_$address"
+service='org.bluez.Device1'
+started=$SECONDS
+
+connected() {
+    LC_ALL=C bluetoothctl info "$mouse" | grep -qE '^[[:space:]]*Connected: yes$'
+}
+
+has_pointer() {
+    awk -v mouse="$mouse" '
+        BEGIN { RS=""; mouse=tolower(mouse) }
+        index(tolower($0), "u: uniq=" mouse "\n") && /H: Handlers=.*mouse[0-9]/ {
+            found = 1
+        }
+        END { exit !found }' /proc/bus/input/devices
+}
+
+release() {
+    local info
+    info="$(LC_ALL=C bluetoothctl info "$mouse" 2>&1)" || {
+        if [[ "$info" != *"Device $mouse not available"* ]]; then
+            echo "$info" >&2
+            return 1
+        fi
+    }
+    if [[ "$info" == *"Device $mouse not available"* ]]; then
+        echo 'Ubuntu has no saved entry for this Magic Mouse.'
+        return
+    fi
+    if ! printf '%s\n' "$info" | grep -qE '^[[:space:]]*(Paired|Bonded|Connected): yes$'; then
+        return
+    fi
+    LC_ALL=C bluetoothctl remove "$mouse"
+    if LC_ALL=C bluetoothctl info "$mouse" | grep -qE '^[[:space:]]*(Paired|Bonded|Connected): yes$'; then
+        echo 'Ubuntu still has a pairing or an active connection.' >&2
+        return 1
+    fi
+}
+
+device_property() {
+    busctl --system --timeout=2s get-property org.bluez "$device" "$service" "$1" 2>/dev/null
+}
+
+connect_pointer() {
+    if ! has_pointer; then
+        busctl --system --timeout=8s call org.bluez "$device" "$service" \
+            ConnectProfile s 00001124-0000-1000-8000-00805f9b34fb || true
+    fi
+    for attempt in {1..12}; do
+        if has_pointer && connected; then
+            printf 'Ubuntu registered the Bluetooth pointer after %ss.\n' "$((SECONDS - started))"
+            return 0
+        fi
+        sleep 0.25
+    done
+    return 1
+}
+
+pair_mouse() {
+    # bluetoothctl's own --timeout keeps it running after Pair has completed.
+    local output
+    output="$(timeout 12s bluetoothctl pair "$mouse" 2>&1)" || true
+    printf '%s\n' "$output" | grep -E 'Pairing successful|Failed to pair' || true
+    [[ "$(device_property Bonded)" == 'b true' ]]
+}
+
+scan_and_pair() (
+    bluetoothctl --timeout 15 scan on >/dev/null 2>&1 &
+    scanner=$!
+    trap 'kill "$scanner" 2>/dev/null || true; wait "$scanner" 2>/dev/null || true' EXIT
+    for attempt in {1..52}; do
+        if device_property Address >/dev/null; then
+            printf 'Ubuntu found the mouse after %ss.\n' "$((SECONDS - started))"
+            pair_mouse
+            return
+        fi
+        sleep 0.25
+    done
+    echo 'Ubuntu did not discover the Magic Mouse.' >&2
+    return 1
+)
+
+pair_fresh() (
+    local pairable
+    pairable="$(busctl --system --timeout=2s get-property org.bluez /org/bluez/hci0 org.bluez.Adapter1 Pairable)" || return
+    if [[ "$pairable" == 'b false' ]]; then
+        trap 'bluetoothctl pairable off >/dev/null 2>&1 || true' EXIT
+        bluetoothctl pairable on >/dev/null || return
+    fi
+    if ! { device_property Address >/dev/null && pair_mouse; }; then
+        scan_and_pair || return
+    fi
+)
+
+case "${1:-status}" in
+    status) bluetoothctl info "$mouse" ;;
+    release) release ;;
+    take)
+        if [[ "$(device_property Bonded)" == 'b true' ]] && connect_pointer; then
+            exit 0
+        fi
+        release
+        pair_fresh
+        printf 'Ubuntu paired the mouse after %ss.\n' "$((SECONDS - started))"
+        connect_pointer || { echo 'Ubuntu did not register a usable Bluetooth pointer.' >&2; exit 1; }
+        ;;
+    *) echo "Usage: $0 [status|take|release]" >&2; exit 64 ;;
+esac

@@ -1,0 +1,77 @@
+#!/bin/bash
+set -eu
+
+mouse_file="$HOME/.config/msi-remote/mouse-address"
+IFS= read -r mouse < "$mouse_file"
+if [[ ! "$mouse" =~ ^([[:xdigit:]]{2}:){5}[[:xdigit:]]{2}$ ]]; then
+    echo "Set a Bluetooth device address in $mouse_file." >&2
+    exit 64
+fi
+tool="${MSI_BLUEUTIL:-/opt/homebrew/bin/blueutil}"
+if [[ ! -x "$tool" ]]; then
+    echo "Install blueutil or set MSI_BLUEUTIL." >&2
+    exit 69
+fi
+
+has_pointer() {
+    /usr/bin/hidutil list | /usr/bin/awk '
+        $1 == "0x4c" && $2 == "0x323" && $4 == 1 && $5 == 2 && $7 == "Bluetooth" {
+            found = 1
+        }
+        END { exit !found }'
+}
+
+ready() {
+    [[ "$("$tool" --is-connected "$mouse")" == 1 ]] && has_pointer
+}
+
+connect_pointer() {
+    if ready; then return 0; fi
+    /usr/bin/perl -e 'alarm 8; exec @ARGV or die "Cannot start blueutil: $!\n"' \
+        "$tool" --connect "$mouse" || true
+    for attempt in {1..4}; do
+        if ready; then return 0; fi
+        /bin/sleep 1
+    done
+    return 1
+}
+
+case "${1:-status}" in
+    status)
+        "$tool" --info "$mouse" --format json
+        if has_pointer; then echo 'macOS registered the Bluetooth pointer.'; fi
+        ;;
+    release)
+        /usr/bin/perl -e 'alarm 25; exec @ARGV or die "Cannot start blueutil: $!\n"' \
+            "$tool" --unpair "$mouse"
+        "$tool" --wait-disconnect "$mouse" 8
+        "$tool" --info "$mouse" --format json
+        echo
+        ;;
+    take)
+        if [[ "$("$tool" --power)" != 1 ]]; then
+            echo 'Turn on Bluetooth on this Mac first.' >&2
+            exit 1
+        fi
+        if "$tool" --info "$mouse" --format json | /usr/bin/grep -q '"paired":true'; then
+            if connect_pointer; then
+                echo 'macOS registered the Bluetooth pointer.'
+                exit 0
+            fi
+            "$tool" --unpair "$mouse"
+        fi
+        /usr/bin/perl -e 'alarm 20; exec @ARGV or die "Cannot start blueutil: $!\n"' \
+            "$tool" --pair "$mouse"
+        # A pairing callback can arrive before the initial HID session has settled.
+        for attempt in {1..3}; do
+            /bin/sleep 2
+            if connect_pointer; then
+                echo 'macOS registered the Bluetooth pointer.'
+                exit 0
+            fi
+        done
+        echo 'Pairing ran, but macOS did not register a usable Bluetooth pointer.' >&2
+        exit 1
+        ;;
+    *) echo "Usage: $0 [status|take|release]" >&2; exit 64 ;;
+esac

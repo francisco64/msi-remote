@@ -1,0 +1,488 @@
+--- a/client/SDL/CMakeLists.txt
++++ b/client/SDL/CMakeLists.txt
+@@ -34,6 +34,7 @@
+ include(DetectCXXFilesystem)
+ 
+ include(ConfigureFreeRDP)
++include(InstallFreeRDPDesktop)
+ include(CXXCompilerFlags)
+ 
+ option(WITH_DEBUG_SDL_KBD_EVENTS "[dangerous, not for release builds!] Debug SDL keyboard events"
+--- a/client/SDL/SDL3/CMakeLists.txt
++++ b/client/SDL/SDL3/CMakeLists.txt
+@@ -182,4 +182,6 @@
+ installwithrpath(TARGETS ${MODULE_NAME} DESTINATION ${CMAKE_INSTALL_BINDIR} COMPONENT client)
+ install_freerdp_desktop("${MODULE_NAME}" "${SDL_CLIENT_UUID}")
+ 
+-add_subdirectory(man)
++if(WITH_MANPAGES)
++  add_subdirectory(man)
++endif()
+--- a/client/SDL/SDL3/dialogs/sdl_dialogs.cpp
++++ b/client/SDL/SDL3/dialogs/sdl_dialogs.cpp
+@@ -20,6 +20,8 @@
+ #include <vector>
+ #include <string>
+ #include <cassert>
++#include <cstdio>
++#include <cstdlib>
+ 
+ #include <freerdp/log.h>
+ #include <freerdp/utils/passphrase.h>
+@@ -239,6 +241,20 @@
+ 	const BOOL enabled = freerdp_settings_get_bool(settings, FreeRDP_AutoReconnectionEnabled);
+ 	const size_t delay = freerdp_settings_get_uint32(settings, FreeRDP_TcpConnectTimeout);
+ 
++    // A running desktop keeps its last rendered frame; no separate retry window.
++    if (enabled && sdl->getFirstWindow() && strcmp(what, "connection") == 0) {
++        sdl->setReconnecting(true);
++        // The controller clears this only after the old GNOME virtual monitor is gone.
++        if (const auto path = std::getenv("MSI_REMOTE_RECONNECT_SIGNAL")) {
++            while (auto file = std::fopen(path, "r")) {
++                std::fclose(file);
++                if (freerdp_get_last_error(instance->context) == FREERDP_ERROR_CONNECT_CANCELLED)
++                    return -1;
++                Sleep(50);
++            }
++        }
++        return 1500;
++    }
+ 	sdl->getDialog().setTitle("Retry connection to %s",
+ 	                          freerdp_settings_get_server_name(instance->context->settings));
+ 
+--- a/client/SDL/SDL3/sdl_context.cpp
++++ b/client/SDL/SDL3/sdl_context.cpp
+@@ -21,6 +21,8 @@
+ #include <array>
+ #include <cmath>
+ #include <cfloat>
++#include <cstdio>
++#include <cstdlib>
+ 
+ #include "sdl_context.hpp"
+ #include "sdl_config.hpp"
+@@ -137,6 +139,7 @@
+ 	std::unique_lock lock(_critical);
+ 	if (freerdp_shall_disconnect_context(context()))
+ 	{
++		if (_reconnecting && _rdpThreadRunning) return false;
+ 		if (ignoreDialogs)
+ 			return true;
+ 		if (_rdpThreadRunning)
+@@ -276,7 +279,7 @@
+ 	auto dialog = prefs->get_bool("SDL_ConnectionDialog", true);
+ 	if (sdl->_connectionDialog && prefs->is_commandline_override_allowed())
+ 		dialog = *sdl->_connectionDialog;
+-	if (dialog && !freerdp_settings_get_bool(settings, FreeRDP_AuthenticationOnly))
++	if (dialog && !sdl->_reconnecting && !freerdp_settings_get_bool(settings, FreeRDP_AuthenticationOnly))
+ 	{
+ 		sdl->getDialog().create(instance->context);
+ 		sdl->getDialog().setTitle("Connecting to '%s'", freerdp_settings_get_server_name(settings));
+@@ -350,6 +353,7 @@
+ 	                        true))
+ 		return FALSE;
+ 	sdl->setConnected(true);
++	sdl->setReconnecting(false);
+ 	return TRUE;
+ }
+ 
+@@ -413,6 +417,8 @@
+ 	const auto& title = windowTitle();
+ 
+ 	ScopeGuard guard1([&]() { _windowsCreatedEvent.set(); });
++	// Reuse the same native window and Mac Space after transport recovery.
++	if (!_windows.empty()) return true;
+ 
+ 	UINT32 windowCount = freerdp_settings_get_uint32(settings, FreeRDP_MonitorCount);
+ 
+@@ -678,8 +684,9 @@
+ 		rects.push_back({ rgn.x, rgn.y, rgn.w, rgn.h });
+ 	}
+ 
+-	sdl->push(std::move(rects));
+-	return sdl_push_user_event(SDL_EVENT_USER_UPDATE);
++	if (sdl->push(std::move(rects)))
++		return sdl_push_user_event(SDL_EVENT_USER_UPDATE);
++	return TRUE;
+ }
+ 
+ void SdlContext::sdl_client_cleanup(int exit_code, const std::string& error_msg)
+@@ -830,8 +837,32 @@
+ 
+ 		if (!freerdp_check_event_handles(context()))
+ 		{
++			setConnected(false);
++            const auto reason = freerdp_error_info(instance);
++            // A controller-initiated reset already has a gate; an unsolicited server stop does not.
++            if (const auto gate = std::getenv("MSI_REMOTE_RECONNECT_SIGNAL")) {
++                if (reason == ERRINFO_LOGOFF_BY_USER || reason == ERRINFO_RPC_INITIATED_DISCONNECT ||
++                    reason == ERRINFO_RPC_INITIATED_DISCONNECT_BY_USER) {
++                    auto pending = std::fopen(gate, "rb");
++                    if (pending) std::fclose(pending);
++                    else {
++                        WLog_Print(getWLog(), WLOG_INFO, "SERVER_REQUESTED_SESSION_END reason=%u", reason);
++                        freerdp_disconnect(instance);
++                        return sdl::error::SUCCESS;
++                    }
++                }
++            }
++			setReconnecting(true);
++            if (std::getenv("MSI_REMOTE_RECONNECT_SIGNAL") &&
++                (reason == ERRINFO_LOGOFF_BY_USER || reason == ERRINFO_RPC_INITIATED_DISCONNECT ||
++                 reason == ERRINFO_RPC_INITIATED_DISCONNECT_BY_USER)) {
++                WLog_Print(getWLog(), WLOG_WARN, "Desktop session ended; waiting for remote login (reason=%u)", reason);
++                freerdp_set_error_info(context()->rdp, ERRINFO_SUCCESS);
++            }
+ 			if (client_auto_reconnect(instance))
+ 			{
++				setConnected(true);
++				setReconnecting(false);
+ 				// Retry was successful, discard dialog
+ 				getDialog().show(false);
+ 				continue;
+@@ -1081,6 +1112,8 @@
+ 			return false;
+ 	}
+ 
++	// Presentation uses the uploaded texture; let decoding continue while Metal presents it.
++	lock.unlock();
+ 	window.updateSurface();
+ 	return true;
+ }
+@@ -1387,6 +1420,13 @@
+ 
+ 	switch (ev.type)
+ 	{
++        case SDL_EVENT_WINDOW_FOCUS_LOST:
++            getInputChannelContext().release_keys(isConnected());
++            break;
++        case SDL_EVENT_WINDOW_FOCUS_GAINED:
++            getInputChannelContext().release_keys(isConnected());
++            if (isConnected()) std::ignore = getInputChannelContext().keyboard_focus_in();
++            break;
+ 		case SDL_EVENT_WINDOW_MOUSE_ENTER:
+ 			return restoreCursor();
+ 		case SDL_EVENT_WINDOW_DISPLAY_SCALE_CHANGED:
+@@ -1707,8 +1747,10 @@
+ 			break;
+ 	}
+ 
+-	if (!isConnected())
+-		return true;
++	if (!isConnected()) {
++        getInputChannelContext().release_keys(false);
++		return true;
++    }
+ 
+ 	switch (ev.type)
+ 	{
+@@ -1847,6 +1889,10 @@
+ 
+ bool SdlContext::drawToWindows(const std::vector<SDL_Rect>& rects)
+ {
++    if (_reconnecting) {
++        for (auto& item : _windows) item.second.presentReconnectOverlay();
++        return true;
++    }
+ 	/* RAIL damage is per-window (_gfxDamage), not in the rects queue: repaint every tick. */
+ 	if (_rail.enabled())
+ 	{
+@@ -1958,6 +2004,17 @@
+ 	auto gdi = context()->gdi;
+ 	WINPR_ASSERT(gdi);
+ 	return gdi_send_suppress_output(gdi, suppress);
++}
++
++void SdlContext::setReconnecting(bool val)
++{
++    const bool wasReconnecting = _reconnecting.exchange(val);
++    if (val && !wasReconnecting) {
++        if (const auto path = std::getenv("MSI_REMOTE_RECONNECT_SIGNAL")) {
++            if (auto file = std::fopen(path, "w")) std::fclose(file);
++        }
++    }
++    std::ignore = sdl_push_user_event(SDL_EVENT_USER_UPDATE);
+ }
+ 
+ void SdlContext::setConnected(bool val)
+@@ -2075,10 +2132,24 @@
+ 	return _monitorIds.at(index);
+ }
+ 
+-void SdlContext::push(std::vector<SDL_Rect>&& rects)
++bool SdlContext::push(std::vector<SDL_Rect>&& rects)
+ {
+ 	std::unique_lock lock(_queue_mux);
+-	_queue.emplace(std::move(rects));
++	const bool notify = _queue.empty();
++	if (notify)
++		_queue.emplace(std::move(rects));
++	else
++	{
++		// Pixels already contain the latest frame; retain every changed region in one redraw.
++		auto& pending = _queue.front();
++		SDL_Rect bounds{};
++		for (const auto& r : pending)
++			SDL_GetRectUnion(&bounds, &r, &bounds);
++		for (const auto& r : rects)
++			SDL_GetRectUnion(&bounds, &r, &bounds);
++		pending = { bounds };
++	}
++	return notify;
+ }
+ 
+ std::vector<SDL_Rect> SdlContext::pop()
+--- a/client/SDL/SDL3/sdl_context.hpp
++++ b/client/SDL/SDL3/sdl_context.hpp
+@@ -63,6 +63,7 @@
+ 	[[nodiscard]] bool redraw(bool suppress = false) const;
+ 
+ 	void setConnected(bool val);
++	void setReconnecting(bool val);
+ 	[[nodiscard]] bool isConnected() const;
+ 	[[nodiscard]] bool abortConnect() const;
+ 	void cleanup();
+@@ -97,7 +98,7 @@
+ 	[[nodiscard]] const std::vector<SDL_DisplayID>& monitorIds() const;
+ 	[[nodiscard]] int64_t monitorId(uint32_t index) const;
+ 
+-	void push(std::vector<SDL_Rect>&& rects);
++	[[nodiscard]] bool push(std::vector<SDL_Rect>&& rects);
+ 	[[nodiscard]] std::vector<SDL_Rect> pop();
+ 
+ 	void setHasCursor(bool val);
+@@ -215,6 +216,7 @@
+ 	wLog* _log = nullptr;
+ 
+ 	std::atomic<bool> _connected = false;
++	std::atomic<bool> _reconnecting = false;
+ 	bool _cursor_visible = true;
+ 	std::unique_ptr<rdpPointer, void (*)(rdpPointer*)> _cursor;
+ 	CursorType _cursorType = CURSOR_NULL;
+--- a/client/SDL/SDL3/sdl_freerdp.cpp
++++ b/client/SDL/SDL3/sdl_freerdp.cpp
+@@ -161,6 +161,8 @@
+ [[nodiscard]] static int sdl_run(SdlContext* sdl)
+ {
+ 	int rc = -1;
++    Uint64 statsAt = SDL_GetTicksNS(), maxKeyAge = 0, maxDrawTime = 0;
++    unsigned keyEvents = 0, presents = 0;
+ 	WINPR_ASSERT(sdl);
+ 
+ 	try
+@@ -185,6 +187,19 @@
+ 				           sdl::utils::toString(windowEvent.type).c_str(), windowEvent.type);
+ 				/* The connection dialog paints on window events, so let it see them even
+ 				 * after the session is gone: it may still show an error message. */
++                const auto now = SDL_GetTicksNS();
++                if (windowEvent.type == SDL_EVENT_KEY_DOWN || windowEvent.type == SDL_EVENT_KEY_UP) {
++                    ++keyEvents;
++                    if (windowEvent.common.timestamp && now >= windowEvent.common.timestamp)
++                        maxKeyAge = std::max(maxKeyAge, now - windowEvent.common.timestamp);
++                }
++                if (now - statsAt >= 5000000000ULL) {
++                    WLog_Print(sdl->getWLog(), WLOG_INFO,
++                        "Performance: keys=%u max_local_key_queue_ms=%.2f presents=%u max_draw_ms=%.2f",
++                        keyEvents, static_cast<double>(maxKeyAge)/1e6,
++                        presents, static_cast<double>(maxDrawTime)/1e6);
++                    statsAt=now; maxKeyAge=0; maxDrawTime=0; keyEvents=0; presents=0;
++                }
+ 				if (sdl->getDialog().handleEvent(windowEvent))
+ 					continue;
+ 
+@@ -192,8 +207,25 @@
+ 				if (sdl->shallAbort(true) && (windowEvent.type != SDL_EVENT_QUIT))
+ 					continue;
+ 
+-				if (!sdl->handleEvent(windowEvent))
+-					throw ErrorMsg{ -1, windowEvent.type, "sdl->handleEvent" };
++                if (!sdl->handleEvent(windowEvent))
++                {
++                    const auto type = windowEvent.type;
++                    const bool inputEvent = type == SDL_EVENT_KEY_DOWN || type == SDL_EVENT_KEY_UP ||
++                        type == SDL_EVENT_MOUSE_MOTION || type == SDL_EVENT_MOUSE_BUTTON_DOWN ||
++                        type == SDL_EVENT_MOUSE_BUTTON_UP || type == SDL_EVENT_MOUSE_WHEEL ||
++                        type == SDL_EVENT_WINDOW_MOUSE_ENTER ||
++                        type == SDL_EVENT_WINDOW_FOCUS_GAINED || type == SDL_EVENT_WINDOW_FOCUS_LOST;
++                    if (inputEvent && getenv("MSI_REMOTE_RECONNECT_SIGNAL"))
++                    {
++                        WLog_Print(sdl->getWLog(), WLOG_WARN,
++                                   "Input transport failed; keeping window responsive during recovery");
++                        sdl->setConnected(false);
++                        sdl->getInputChannelContext().release_keys(false);
++                        sdl->setReconnecting(true);
++                        continue;
++                    }
++                    throw ErrorMsg{ -1, windowEvent.type, "sdl->handleEvent" };
++                }
+ 
+ 				switch (windowEvent.type)
+ 				{
+@@ -237,13 +269,14 @@
+ 					break;
+ 					case SDL_EVENT_USER_UPDATE:
+ 					{
+-						std::vector<SDL_Rect> rectangles;
+-						do
+-						{
+-							rectangles = sdl->pop();
+-							if (!sdl->drawToWindows(rectangles))
+-								throw ErrorMsg{ -1, windowEvent.type, "sdl->drawToWindows" };
+-						} while (!rectangles.empty());
++                        const auto rectangles = sdl->pop();
++                        const auto drawStart = SDL_GetTicksNS();
++                        if (!sdl->drawToWindows(rectangles))
++                            throw ErrorMsg{ -1, windowEvent.type, "sdl->drawToWindows" };
++                        if (!rectangles.empty()) {
++                            ++presents;
++                            maxDrawTime = std::max(maxDrawTime, SDL_GetTicksNS() - drawStart);
++                        }
+ 					}
+ 					break;
+ 					case SDL_EVENT_USER_CREATE_WINDOWS:
+@@ -608,6 +641,8 @@
+ 
+ int main(int argc, char* argv[])
+ {
++	// Keep the last diagnostics available if a disconnected session crashes.
++	std::setvbuf(stdout, nullptr, _IOLBF, 0);
+ #if defined(_WIN32)
+ 	sdl::win32::release_transient_console();
+ #endif
+--- a/client/SDL/SDL3/sdl_input.cpp
++++ b/client/SDL/SDL3/sdl_input.cpp
+@@ -328,8 +328,18 @@
+ 	return freerdp_input_send_synchronize_event(_sdl->context()->input, syncFlags);
+ }
+ 
++void sdlInput::release_keys(bool send)
++{
++    if (send) {
++        for (const auto key : _pressedKeys)
++            std::ignore = freerdp_input_send_keyboard_event_ex(_sdl->context()->input, false, false, key);
++    }
++    _pressedKeys.clear();
++}
++
+ bool sdlInput::keyboard_focus_in()
+ {
++    if (!_sdl->isConnected()) return true;
+ 	auto input = _sdl->context()->input;
+ 	WINPR_ASSERT(input);
+ 
+@@ -573,6 +583,8 @@
+ 
+ bool sdlInput::handleEvent(const SDL_KeyboardEvent& ev)
+ {
++	// Ubuntu repeats held keys; replaying macOS repeat events can queue duplicate input.
++	if (ev.repeat) return true;
+ 	UINT32 rdp_scancode = scancode_to_rdp(ev.scancode);
+ #if defined(_WIN32)
+ 	/* CJK IMEs on Windows may set the extended bit for Right Shift, producing
+@@ -646,6 +658,8 @@
+ #endif
+ 
+ 	auto scancode = freerdp_keyboard_remap_key(_remapTable, rdp_scancode);
++	if (ev.type == SDL_EVENT_KEY_DOWN) _pressedKeys.insert(scancode);
++	else _pressedKeys.erase(scancode);
+ #if defined(WITH_DEBUG_KBD)
+ 	{
+ 		const BOOL ex = RDP_SCANCODE_EXTENDED(scancode);
+--- a/client/SDL/SDL3/sdl_input.hpp
++++ b/client/SDL/SDL3/sdl_input.hpp
+@@ -23,6 +23,7 @@
+ #include <map>
+ #include <list>
+ #include <atomic>
++#include <set>
+ 
+ #include <winpr/wtypes.h>
+ #include <freerdp/freerdp.h>
+@@ -46,6 +47,7 @@
+ 
+ 	[[nodiscard]] bool keyboard_sync_state();
+ 	[[nodiscard]] bool keyboard_focus_in();
++	void release_keys(bool send = true);
+ 
+ 	[[nodiscard]] bool handleEvent(const SDL_KeyboardEvent& ev);
+ 
+@@ -69,6 +71,7 @@
+ 
+ 	[[nodiscard]] UINT32 scancode_to_rdp(Uint32 scancode);
+ 
++	std::set<UINT32> _pressedKeys;
+ 	SdlContext* _sdl = nullptr;
+ 	Uint32 _lastWindowID = 0;
+ 
+--- a/client/SDL/SDL3/sdl_window.cpp
++++ b/client/SDL/SDL3/sdl_window.cpp
+@@ -22,6 +22,7 @@
+ #include <cmath>
+ 
+ #include "sdl_window.hpp"
++#include <SDL3_ttf/SDL_ttf.h>
+ #include "sdl_utils.hpp"
+ 
+ #include <freerdp/utils/string.h>
+@@ -225,6 +226,9 @@
+ 
+ void SdlWindow::fullscreen(bool enter, bool forceOriginalDisplay)
+ {
++	// Repositioning an already-fullscreen window can move it out of its Mac Space.
++	if (((SDL_GetWindowFlags(_window) & SDL_WINDOW_FULLSCREEN) != 0) == enter)
++		return;
+ 	if (enter && forceOriginalDisplay && _displayID != 0)
+ 	{
+ 		/* Move the window to the desired display. We should not wait
+@@ -947,3 +951,41 @@
+ 
+ 	return false;
+ }
++
++// Paint only over the cached render target: disconnected GDI memory is never read.
++void SdlWindow::presentReconnectOverlay()
++{
++    if (!_renderer || !_renderTarget) return;
++    int width=0,height=0;
++    SDL_GetCurrentRenderOutputSize(_renderer,&width,&height);
++    if (width<=0 || height<=0) return;
++    SDL_SetRenderTarget(_renderer,nullptr);
++    SDL_RenderTexture(_renderer,_renderTarget,nullptr,nullptr);
++    SDL_SetRenderDrawBlendMode(_renderer,SDL_BLENDMODE_BLEND);
++    SDL_SetRenderDrawColor(_renderer,0,0,0,70);
++    SDL_RenderFillRect(_renderer,nullptr);
++    const float scale=std::max(0.75f,static_cast<float>(width)/1440.0f);
++    const float cw=std::min(440.0f*scale,static_cast<float>(width)-40.0f);
++    const float ch=118.0f*scale;
++    SDL_FRect card={(width-cw)/2.0f,(height-ch)/2.0f,cw,ch};
++    SDL_SetRenderDrawColor(_renderer,22,25,31,245);
++    SDL_RenderFillRect(_renderer,&card);
++    SDL_SetRenderDrawColor(_renderer,79,88,104,220);
++    SDL_RenderRect(_renderer,&card);
++    auto text=[&](const char* value,float size,float y,SDL_Color color) {
++        TTF_Font* font=TTF_OpenFont("/System/Library/Fonts/SFNS.ttf",size*scale);
++        if (!font) return;
++        SDL_Surface* surface=TTF_RenderText_Blended(font,value,0,color);
++        if (surface) {
++            SDL_Texture* texture=SDL_CreateTextureFromSurface(_renderer,surface);
++            SDL_FRect rect={(width-surface->w)/2.0f,card.y+y*scale,static_cast<float>(surface->w),static_cast<float>(surface->h)};
++            if (texture) { SDL_RenderTexture(_renderer,texture,nullptr,&rect);SDL_DestroyTexture(texture); }
++            SDL_DestroySurface(surface);
++        }
++        TTF_CloseFont(font);
++    };
++    text("Connection lost",20,23,{245,247,250,255});
++    text("Reconnecting automatically…",15,57,{173,183,199,255});
++    text("Your desktop will resume here.",12,83,{133,145,164,255});
++    SDL_RenderPresent(_renderer);
++}
+--- a/client/SDL/SDL3/sdl_window.hpp
++++ b/client/SDL/SDL3/sdl_window.hpp
+@@ -95,6 +95,7 @@
+ 	                      const SDL_Rect& inset = { 0, 0, 0, 0 }, bool fillRevealed = true,
+ 	                      bool dashedBorder = true);
+ 	void updateSurface();
++	void presentReconnectOverlay();
+ 
+   protected:
+ 	SdlWindow(SDL_DisplayID id, const std::string& title, const SDL_Rect& rect, Uint32 flags);

@@ -1,0 +1,34 @@
+#!/bin/bash
+set -eu
+export PATH=/usr/bin:/bin:/usr/sbin:/sbin
+dir="$(cd "$(dirname "$0")" && pwd)"
+
+msi() {
+    ssh -o BatchMode=yes msi-mouse "$@"
+}
+
+notify_msi() {
+    msi 'DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/$(id -u)/bus notify-send "Magic Mouse" '"$1" || true
+}
+
+case "$1" in
+    wait)
+        msi 'file="$HOME/.local/share/magic-mouse-handoff/take-request"; for ((i=0;i<40;i++)); do if rm "$file" 2>/dev/null; then exit 0; fi; sleep 0.5; done; exit 1' 2>/dev/null
+        ;;
+    mac)
+        if msi true >/dev/null 2>&1; then
+            "$dir/handoff" mac
+        else
+            "$dir/mac-mouse" take
+        fi
+        ;;
+    ubuntu)
+        if "$dir/handoff" ubuntu; then
+            notify_msi '"Connected to Ubuntu"'
+        else
+            notify_msi '"Turn the mouse off and on, then try the shortcut again."'
+            exit 1
+        fi
+        ;;
+    *) exit 64 ;;
+esac

@@ -1,0 +1,20 @@
+#!/bin/bash
+set -eu
+dir="$(cd "$(dirname "$0")" && pwd)"
+exec 9>"$dir/shortcut.lock"
+flock -n 9 || exit 0
+notify-send -t 3500 'Magic Mouse' 'Switching to Ubuntu…'
+: > "$dir/take-request"
+for attempt in {1..8}; do
+    if [[ ! -e "$dir/take-request" ]]; then
+        exit 0
+    fi
+    sleep 0.5
+done
+# shortcut: the Mac may be offline. Cancel the request and try locally.
+if ! rm "$dir/take-request" 2>/dev/null; then exit 0; fi
+if "$dir/ubuntu-mouse" take > "$dir/last-handoff.log" 2>&1; then
+    notify-send 'Magic Mouse' 'Connected to Ubuntu'
+else
+    notify-send 'Magic Mouse' 'Could not coordinate with the Mac. If it is awake, check that both laptops are on the same network.'
+fi

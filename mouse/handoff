@@ -1,0 +1,23 @@
+#!/bin/bash
+set -euo pipefail
+dir="$(cd "$(dirname "$0")" && pwd)"
+
+msi() {
+    /usr/bin/ssh -o BatchMode=yes msi-mouse 'bash -s -- '"$1" < "$dir/ubuntu-mouse"
+}
+
+case "${1:-}" in
+    mac)
+        [[ "$("$dir/blueutil" --power)" == 1 ]] ||
+            { echo 'Turn on Bluetooth on the Mac first.' >&2; exit 1; }
+        msi release
+        "$dir/mac-mouse" take
+        ;;
+    ubuntu)
+        /usr/bin/ssh -o BatchMode=yes msi-mouse             'bluetoothctl show | grep -q "Powered: yes"' ||
+            { echo 'The MSI must be reachable and its Bluetooth on.' >&2; exit 1; }
+        "$dir/mac-mouse" release
+        msi take
+        ;;
+    *) echo "Usage: $0 mac|ubuntu" >&2; exit 64 ;;
+esac
