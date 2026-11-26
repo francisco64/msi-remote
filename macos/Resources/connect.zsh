@@ -16,6 +16,12 @@ if [[ ! -x "$resource_dir/Viewer.app/Contents/MacOS/sdl-freerdp" ]]; then
   print -u2 'The bundled FreeRDP SDL viewer is missing.'
   exit 78
 fi
+# Let the OS select a fresh loopback port for this session. The outer
+# launcher retries with a new port if SSH loses the race to bind it.
+local_rdp_port=$(/usr/bin/perl -MIO::Socket::INET -e '
+  my $probe = IO::Socket::INET->new(LocalAddr => "127.0.0.1", LocalPort => 0, Proto => "tcp", Listen => 1) or die $!;
+  print $probe->sockport;
+')
 log_root="$HOME/Library/Logs/MSI Remote"
 socket_dir=$(mktemp -d /tmp/msi-desktop.XXXXXX)
 session_id=${socket_dir:t}
@@ -153,7 +159,7 @@ while [[ "$connection_mode" != desktop && "$connection_mode" != login ]]; do
   connection_mode=$(probe_mode)
 done
 [[ "$connection_mode" != login ]] || rdp_port=3391
-ssh_control -O forward -L "127.0.0.1:13389:127.0.0.1:$rdp_port"
+ssh_control -O forward -L "127.0.0.1:$local_rdp_port:127.0.0.1:$rdp_port"
 log_event "RDP_ROUTE mode=$connection_mode port=$rdp_port"
 ssh -S "$socket_dir/ssh" codex-msi "journalctl -f -n 0 -o short-iso _COMM=gnome-shell + _SYSTEMD_USER_UNIT=gnome-remote-desktop.service + _SYSTEMD_USER_UNIT=msi-display-power-$session_id.service + _SYSTEMD_UNIT=systemd-suspend.service + _SYSTEMD_UNIT=NetworkManager.service + _SYSTEMD_UNIT=wpa_supplicant.service + _TRANSPORT=kernel" </dev/null > "$session_log/ubuntu-live.log" 2>&1 &
 journal_pid=$!
@@ -166,7 +172,7 @@ fi
 export MSI_REMOTE_RECONNECT_SIGNAL="$socket_dir/reconnect.request"
 password=$(ssh -S "$socket_dir/ssh" codex-msi 'cat ~/.local/share/gnome-remote-desktop/mac-client-password')
 [[ -n "$password" ]]
-printf '%s\n' '/v:127.0.0.1:13389' "/u:$MSI_RDP_USER" "/p:$password" "/cert:fingerprint:sha256:$MSI_RDP_FINGERPRINT" '/t:MSI Laptop' '/f' '+auto-reconnect' '/auto-reconnect-max-retries:0' '/timeout:5000' '-dynamic-resolution' '/smart-sizing:2880x1800' '-grab-keyboard' '-grab-mouse' '-gestures' '/bpp:32' '/network:lan' '/gfx:AVC444:on' '/scale-desktop:200' '+clipboard' '/sound:sys:mac' '/microphone:sys:mac,format:1' '/log-level:INFO' | "$resource_dir/Viewer.app/Contents/MacOS/sdl-freerdp" /args-from:stdin > "$session_log/viewer.log" 2>&1 &
+printf '%s\n' "/v:127.0.0.1:$local_rdp_port" "/u:$MSI_RDP_USER" "/p:$password" "/cert:fingerprint:sha256:$MSI_RDP_FINGERPRINT" '/t:MSI Laptop' '/f' '+auto-reconnect' '/auto-reconnect-max-retries:0' '/timeout:5000' '-dynamic-resolution' '/smart-sizing:2880x1800' '-grab-keyboard' '-grab-mouse' '-gestures' '/bpp:32' '/network:lan' '/gfx:AVC444:on' '/scale-desktop:200' '+clipboard' '/sound:sys:mac' '/microphone:sys:mac,format:1' '/log-level:INFO' | "$resource_dir/Viewer.app/Contents/MacOS/sdl-freerdp" /args-from:stdin > "$session_log/viewer.log" 2>&1 &
 viewer_pid=$!
 log_event "VIEWER_STARTED pid=$viewer_pid"
 (
@@ -223,7 +229,7 @@ log_event "VIEWER_STARTED pid=$viewer_pid"
       fi
     fi
     if [[ "$recover_needed" == yes ]]; then
-      ssh_control -O cancel -L "127.0.0.1:13389:127.0.0.1:$rdp_port" >/dev/null 2>&1 || true
+      ssh_control -O cancel -L "127.0.0.1:$local_rdp_port:127.0.0.1:$rdp_port" >/dev/null 2>&1 || true
       ready=yes
       if [[ "$connection_mode" == desktop ]]; then
         log_event "RDP_RECOVERY closing_abandoned_session=yes"
@@ -231,7 +237,7 @@ log_event "VIEWER_STARTED pid=$viewer_pid"
       fi
       if [[ "$ready" == yes ]]; then
         [[ "$connection_mode" != login ]] || rdp_port=3391
-        if ssh_control -O forward -L "127.0.0.1:13389:127.0.0.1:$rdp_port"; then
+        if ssh_control -O forward -L "127.0.0.1:$local_rdp_port:127.0.0.1:$rdp_port"; then
           log_event "TUNNEL_RESTORED route=$route mode=$connection_mode port=$rdp_port"
           rm -f "$MSI_REMOTE_RECONNECT_SIGNAL"
           recover_needed=no
