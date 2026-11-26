@@ -87,8 +87,13 @@ journal_pid=''
 display_prepared=''
 connection_mode=desktop
 rdp_port=3389
+cleanup_started=0
 cleanup() {
   local connection_result=${1:-$?}
+  if (( cleanup_started )); then
+    return
+  fi
+  cleanup_started=1
   # Cleanup must finish even when termination interrupted a foreground command.
   set +e
   trap - EXIT
