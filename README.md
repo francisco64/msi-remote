@@ -23,7 +23,7 @@ Set `MSI_SIGN_IDENTITY` if you have an appropriate signing identity. Double-clic
 
 ## Connect
 
-1. Set up GNOME Remote Desktop on Ubuntu and an SSH alias named `codex-msi` on the Mac. Use key authentication and verify the host key. The default desktop port is 3389. The source can also route to an existing GNOME remote login listener on 3391.
+1. Set up GNOME Remote Desktop on Ubuntu and an SSH alias named `codex-msi` on the Mac. Use key authentication and verify the host key. Use an alias that follows the MSI across Ethernet and Wi-Fi, such as a private-network hostname. You can list a local hostname in `MSI_LAN_HOSTS` to prefer the LAN when it is available. The default desktop port is 3389. The source can also route to an existing GNOME remote login listener on 3391.
 2. Copy `settings.example.zsh` to `~/Library/Application Support/MSI Remote/settings.zsh` on the Mac. Set the Ubuntu RDP username and verify the RDP certificate fingerprint against the certificate on the Ubuntu machine. Direct LAN addresses are optional.
 3. Set the matching GNOME Remote Desktop password in `~/.local/share/gnome-remote-desktop/mac-client-password` on Ubuntu with owner-only access. The Mac retrieves it over SSH and passes it to the viewer through standard input.
 4. For the physical-display status overlay, install the extension from `macos/Resources/msi-remote-status@local` into `~/.local/share/gnome-shell/extensions/` on Ubuntu and enable it in the GNOME desktop session.
@@ -33,7 +33,7 @@ Set `MSI_SIGN_IDENTITY` if you have an appropriate signing identity. Double-clic
 
 On each machine, create `~/.config/msi-remote/mouse-address` with the same Bluetooth hardware address on one line. The Mac requires [blueutil](https://github.com/toy/blueutil). Ubuntu requires BlueZ and an interactive desktop session for notifications.
 
-On the Mac, set up a second SSH alias named `msi-mouse` for the Ubuntu account with access to its Bluetooth session. Open the nested `Contents/Helpers/Magic Mouse Handoff.app` or add it as a login item. The first handoff may ask for Bluetooth access under the MSI Remote name. On Ubuntu, place `request-ubuntu` and `ubuntu-mouse` together in `~/.local/share/magic-mouse-handoff/`, make them executable, and bind your Ubuntu shortcut to `request-ubuntu`. Test the handoff in both directions.
+On the Mac, set up a second SSH alias named `msi-mouse` for the Ubuntu account with access to its Bluetooth session. Use the same network-independent routing and host-key verification as the viewer. Open the nested `Contents/Helpers/Magic Mouse Handoff.app` or add it as a login item. The first handoff may ask for Bluetooth access under the MSI Remote name. On Ubuntu, place `request-ubuntu` and `ubuntu-mouse` together in `~/.local/share/magic-mouse-handoff/`, make them executable, and bind your Ubuntu shortcut to `request-ubuntu`. Test the handoff in both directions.
 
 ## Macify integration
 
